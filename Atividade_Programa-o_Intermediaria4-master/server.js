@@ -5,9 +5,14 @@ const path = require("path");
 const multer = require("multer");
 const fs = require("fs");
 const cors = require("cors");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const userModel = require("./models/userModel");
+
+const JWT_SECRET = "your-secret-key"; // In production, use environment variable
 
 app.use(cors());
-
+app.use(express.json()); 
 const createUploadDirectory = (dir) => {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
@@ -48,7 +53,75 @@ const upload = multer({
   },
 });
 
-app.post("/upload", (req, res) => {
+app.get("/register", (req, res) => {
+  res.sendFile(path.join(__dirname, "frontend.html"));
+});
+
+app.post("/register", async (req, res) => {
+  const { username, email, password } = req.body;
+
+  if (!username || !email || !password) {
+    return res.status(400).json({ message: "Todos os campos são obrigatórios." });
+  }
+
+  const existingUser = userModel.findByUsername(username);
+  if (existingUser) {
+    return res.status(400).json({ message: "Usuário já existe." });
+  }
+
+  try {
+    const passwordHash = await bcrypt.hash(password, 10);
+    const newUser = {
+      id: Date.now().toString(),
+      username,
+      email,
+      passwordHash
+    };
+    userModel.addUser(newUser);
+    res.status(201).json({ message: "Usuário cadastrado com sucesso!" });
+  } catch (error) {
+    res.status(500).json({ message: "Erro interno do servidor." });
+  }
+});
+
+app.post("/login", async (req, res) => {
+  const { username, password } = req.body;
+
+  if (!username || !password) {
+    return res.status(400).json({ message: "Username e password são obrigatórios." });
+  }
+
+  const user = userModel.findByUsername(username);
+  if (!user) {
+    return res.status(401).json({ message: "Credenciais inválidas." });
+  }
+
+  const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
+  if (!isPasswordValid) {
+    return res.status(401).json({ message: "Credenciais inválidas." });
+  }
+
+  const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: "1h" });
+  res.json({ message: "Login bem-sucedido!", token });
+});
+
+const authenticateToken = (req, res, next) => {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+  if (!token) {
+    return res.status(401).json({ message: "Token não fornecido." });
+  }
+
+  jwt.verify(token, JWT_SECRET, (err, user) => {
+    if (err) {
+      return res.status(403).json({ message: "Token inválido." });
+    }
+    req.user = user;
+    next();
+  });
+};
+
+app.post("/upload", authenticateToken, (req, res) => {
   upload.array("meusArquivos", 10)(req, res, function (err) {
     if (err instanceof multer.MulterError) {
       if (err.code === "LIMIT_FILE_COUNT") {
@@ -81,6 +154,11 @@ app.post("/upload", (req, res) => {
 
 app.get("/", (req, res) => {
   res.send("Servidor de upload funcionando");
+});
+
+app.get("/users", (req, res) => {
+  const allUsers = userModel.getAllUsers();
+  res.json(allUsers);
 });
 
 app.listen(port, () => {
